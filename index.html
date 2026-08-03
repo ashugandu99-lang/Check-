@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>⚡ V24: THE PREDATOR SNIPER (UPDATED)</title>
+    <title>⚡ V24 PRO: PREDATOR SNIPER</title>
     <style>
         :root { --neon: #00ff66; --bg: #000; --pink: #ff00ff; --red: #ff003c; --blue: #00d9ff; }
         body { background: #000; color: #fff; font-family: 'Courier New', monospace; margin: 0; padding: 0; overflow-x: hidden; }
@@ -14,6 +14,12 @@
         /* TARGET CONFIG BOX */
         .config-box { background: #1a1a1a; padding: 15px; border-bottom: 1px solid #333; text-align: center; }
         input { background: #000; border: 1px solid #444; color: var(--neon); padding: 12px; width: 85%; border-radius: 8px; margin-bottom: 10px; font-size: 13px; outline: none; }
+        
+        /* NEW SOL RANGE STYLING */
+        .range-box { display: flex; justify-content: center; gap: 10px; margin-bottom: 10px; }
+        .range-box input { width: 40%; margin-bottom: 0; }
+        .range-label { font-size: 10px; color: var(--blue); margin-bottom: 3px; display: block; text-align: left; margin-left: 8%; }
+
         .btn-set { background: var(--neon); color: #000; border: none; padding: 12px 25px; font-weight: 900; border-radius: 8px; cursor: pointer; }
 
         /* LOGS */
@@ -48,26 +54,35 @@
 </div>
 
 <div class="config-box">
-    <input type="text" id="targetInput" placeholder="Paste Developer / Source Wallet Address">
-    <br>
-    <button class="btn-set" onclick="setTarget()">SET TARGET & START 24/7 SCAN</button>
+    <label class="range-label">SOURCE WALLET ADDRESS:</label>
+    <input type="text" id="targetInput" placeholder="Paste Wallet Address">
+    
+    <label class="range-label">SOL AMOUNT RANGE (MIN - MAX):</label>
+    <div class="range-box">
+        <input type="number" id="minSol" placeholder="Min SOL" value="1" step="0.1">
+        <input type="number" id="maxSol" placeholder="Max SOL" value="100" step="0.1">
+    </div>
+
+    <button class="btn-set" onclick="setTarget()">SET TARGET & ARM ENGINE</button>
 </div>
 
 <div id="terminal">
-    <div>> [SYSTEM] Engine Ready. Waiting for Target...</div>
+    <div>> [SYSTEM] Engine Ready. Set SOL range and Target...</div>
 </div>
 
 <div class="container" id="feed">
-    <h3 style="color: var(--neon); font-size: 11px; border-bottom: 1px solid #222; padding-bottom: 8px; text-transform: uppercase;">Detection Feed (24H Memory)</h3>
+    <h3 style="color: var(--neon); font-size: 11px; border-bottom: 1px solid #222; padding-bottom: 8px; text-transform: uppercase;">Detection Feed (24H Persistence)</h3>
     <div id="insider-list"></div>
 </div>
 
 <audio id="alarm" src="https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3" preload="auto"></audio>
 
 <script>
-    // NEW API KEY INTEGRATED
     const API_KEY = "bb732d3a-2ce5-4da6-9cb6-6ea573adfb27";
-    let targetAddress = localStorage.getItem('predator_target') || "";
+    let targetAddress = localStorage.getItem('v24_target') || "";
+    let minSol = parseFloat(localStorage.getItem('v24_min')) || 1;
+    let maxSol = parseFloat(localStorage.getItem('v24_max')) || 100;
+    
     let seenSigs = new Set();
     let isRunning = false;
     let wakeLock = null;
@@ -75,7 +90,9 @@
     window.onload = () => {
         if (targetAddress) {
             document.getElementById('targetInput').value = targetAddress;
-            log(`Loaded saved target: ${targetAddress.slice(0,10)}...`, "log-new");
+            document.getElementById('minSol').value = minSol;
+            document.getElementById('maxSol').value = maxSol;
+            log(`Armed: ${targetAddress.slice(0,10)}... (Filter: ${minSol}-${maxSol} SOL)`, "log-new");
             initEngine();
         }
         loadHistoryFromStorage();
@@ -93,10 +110,16 @@
 
     function setTarget() {
         const val = document.getElementById('targetInput').value.trim();
+        const min = document.getElementById('minSol').value;
+        const max = document.getElementById('maxSol').value;
+        
         if (val.length < 32) return alert("Invalid Solana Address");
-        targetAddress = val;
-        localStorage.setItem('predator_target', val);
-        log("Target Updated! Re-starting engine...", "log-hit");
+        
+        localStorage.setItem('v24_target', val);
+        localStorage.setItem('v24_min', min);
+        localStorage.setItem('v24_max', max);
+        
+        log("Configuration Saved! Re-starting engine...", "log-hit");
         location.reload(); 
     }
 
@@ -115,18 +138,13 @@
     }
 
     async function fetchHistoryData() {
-        log("Digging into Target History (Last 24H)...", "log-history");
+        log("Analyzing target history...", "log-history");
         try {
             const url = `https://api.helius.xyz/v0/addresses/${targetAddress}/transactions?api-key=${API_KEY}`;
             const res = await fetch(url);
             const txs = await res.json();
-
-            if (txs && txs.length > 0) {
-                for (const tx of txs) {
-                    processTransaction(tx, true);
-                }
-            }
-        } catch (e) { log("API credits busy. Retrying history..."); }
+            if (txs) txs.forEach(tx => processTransaction(tx, true));
+        } catch (e) { log("API busy. Retrying..."); }
     }
 
     async function runLiveLoop() {
@@ -149,8 +167,12 @@
             tx.nativeTransfers.forEach(nt => {
                 if (nt.fromUserAccount === targetAddress) {
                     const sol = nt.amount / 1000000000;
-                    if (!isHistory) log(`OUTGOING: ${sol.toFixed(2)} SOL to ${nt.toUserAccount.slice(0,6)}...`, "log-new");
-                    verifyReceiver(nt.toUserAccount, sol, tx.signature, isHistory);
+                    
+                    // --- SOL RANGE FILTER ---
+                    if (sol >= minSol && sol <= maxSol) {
+                        if (!isHistory) log(`Transfer Detected: ${sol.toFixed(2)} SOL`, "log-new");
+                        verifyReceiver(nt.toUserAccount, sol, tx.signature, isHistory);
+                    }
                 }
             });
         }
@@ -161,7 +183,7 @@
             const res = await fetch(`https://api.helius.xyz/v0/addresses/${wallet}/transactions?api-key=${API_KEY}`);
             const data = await res.json();
 
-            // GENESIS CHECK: Only wallets with 1-3 transactions
+            // GENESIS CHECK: Only 1-3 transactions ever
             if (data && data.length > 0 && data.length <= 3) {
                 saveHit(wallet, sol, sig, isHistory);
             }
@@ -169,12 +191,12 @@
     }
 
     function saveHit(wallet, sol, sig, isHistory) {
-        let db = JSON.parse(localStorage.getItem('predator_db') || '[]');
+        let db = JSON.parse(localStorage.getItem('predator_v24_db') || '[]');
         if (db.some(h => h.wallet === wallet)) return;
 
         const entry = { wallet, sol, sig, time: Date.now() };
         db.push(entry);
-        localStorage.setItem('predator_db', JSON.stringify(db));
+        localStorage.setItem('predator_v24_db', JSON.stringify(db));
 
         if (!isHistory) {
             triggerNuclearAlert(wallet, sol);
@@ -192,12 +214,12 @@
 
         card.innerHTML = `
             <div style="background:#fff; color:#000; font-size:9px; font-weight:bold; padding:2px 6px; border-radius:3px; position:absolute; top:12px; right:12px;">NEW FUNDING</div>
-            <div style="color:var(--neon); font-weight:bold; font-size:16px;">🚀 INSIDER GENESIS</div>
+            <div style="color:var(--neon); font-weight:bold; font-size:16px;">🚨 INSIDER GENESIS</div>
             <div class="address-box" onclick="copy('${h.wallet}')">${h.wallet}</div>
-            <div class="info-row"><span>FUNDING:</span><span class="val">${h.sol.toFixed(3)} SOL</span></div>
-            <div class="info-row"><span>WALLET:</span><span class="val" style="color:var(--pink)">BRAND NEW</span></div>
-            <a href="https://photon-sol.tinyastro.io/en/lp/${h.wallet}" target="_blank" class="btn-p">SNIPE ON PHOTON</a>
-            <div class="timestamp">Found ${age}m ago | <a href="https://solscan.io/tx/${h.sig}" target="_blank" style="color:#555">Verify</a></div>
+            <div class="info-row"><span>AMOUNT SENT:</span><span class="val">${h.sol.toFixed(3)} SOL</span></div>
+            <div class="info-row"><span>WALLET AGE:</span><span class="val" style="color:var(--pink)">BRAND NEW</span></div>
+            <a href="https://photon-sol.tinyastro.io/en/lp/${h.wallet}" target="_blank" class="btn-p">TRACK ON PHOTON</a>
+            <div class="timestamp">Found ${age}m ago | <a href="https://solscan.io/tx/${h.sig}" target="_blank" style="color:#555">Proof</a></div>
         `;
         if (isNew) feed.prepend(card);
         else feed.appendChild(card);
@@ -206,17 +228,17 @@
     function loadHistoryFromStorage() {
         const list = document.getElementById('insider-list');
         list.innerHTML = '';
-        let db = JSON.parse(localStorage.getItem('predator_db') || '[]');
+        let db = JSON.parse(localStorage.getItem('predator_v24_db') || '[]');
         const now = Date.now();
-        const fresh = db.filter(h => (now - h.time) < 86400000); // 24h Cleanup
-        localStorage.setItem('predator_db', JSON.stringify(fresh));
+        const fresh = db.filter(h => (now - h.time) < 86400000); // 24h
+        localStorage.setItem('predator_v24_db', JSON.stringify(fresh));
         fresh.sort((a,b) => b.time - a.time).forEach(h => renderCard(h, false));
     }
 
     function triggerNuclearAlert(wallet, sol) {
         const flash = document.getElementById('flash');
         const alarm = document.getElementById('alarm');
-        log(`🚨 NUCLEAR HIT! New Wallet funded with ${sol} SOL`, "log-hit");
+        log(`🚨 HIT! New wallet funded with ${sol} SOL`, "log-hit");
         
         flash.style.display = 'block';
         flash.classList.add('flash-active');
@@ -232,7 +254,7 @@
 
     function copy(t) {
         navigator.clipboard.writeText(t);
-        alert("Copied!");
+        alert("Wallet Address Copied!");
     }
 </script>
 </body>
